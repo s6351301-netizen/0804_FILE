@@ -46,7 +46,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['csv_file']) && isset
             // 根據選擇的資料表設定英文檔名與中文對應欄位
             if ($tableType === 'taichung_corporation') {
                 $tableName = 'taichung_corporation';
-                // 英文欄位名稱 => 中文說明
                 $columnsMap = [
                     'id_no'        => '編號',
                     'corp_name'    => '祭祀公業法人名稱',
@@ -68,40 +67,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['csv_file']) && isset
             }
 
             $engColumns = array_keys($columnsMap);
-            $chiColumns = array_values($columnsMap);
 
             // 自動建立資料表（若不存在）
-            $sqlCreate = "CREATE TABLE IF NOT EXISTS `$tableName` (
-                `auto_id` INT AUTO_INCREMENT PRIMARY KEY,";
+            $sqlCreate = "CREATE TABLE IF NOT EXISTS `$tableName` (\n`auto_id` INT AUTO_INCREMENT PRIMARY KEY,\n";
             foreach ($engColumns as $col) {
-                $sqlCreate .= "`$col` VARCHAR(255) DEFAULT NULL,";
+                $sqlCreate .= "`$col` VARCHAR(255) DEFAULT NULL,\n";
             }
-            $sqlCreate = r2l_trim($sqlCreate) . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
-            // 修正結尾逗號
-            $sqlCreate = preg_replace('/,\s*$/, '', $sqlCreate) . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
+            $sqlCreate = rtrim(trim($sqlCreate), ',') . "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
             $conn->query($sqlCreate);
 
-            // 清空舊資料重新匯入（或改為 Append，此處依照常見需求覆蓋或附加，此處示範直接清空舊資料）
+            // 清空舊資料重新匯入
             $conn->query("TRUNCATE TABLE `$tableName`");
 
-            // 批次插入資料
-            $stmt = $conn->prepare("INSERT INTO `$tableName` (" . implode(', ', array_map(function($c){return "`$c`";}, $engColumns)) . ") VALUES (" . implode(',', array_fill(0, count($engColumns), '?')) . ")");
+            // 批次插入資料（已修正參考傳遞警告）
+            $sql = "INSERT INTO `$tableName` (" . implode(', ', array_map(function($c){return "`$c`";}, $engColumns)) . ") VALUES (" . implode(',', array_fill(0, count($engColumns), '?')) . ")";
+            $stmt = $conn->prepare($sql);
 
             foreach ($rows as $data) {
-                // 補齊或裁切欄位以符合對應數量
                 $bindValues = [];
                 for ($i = 0; $i < count($engColumns); $i++) {
                     $bindValues[] = isset($data[$i]) ? trim($data[$i]) : '';
                 }
                 
                 $types = str_repeat('s', count($engColumns));
-                $bindParams = array_merge([$types], ...array_map(function(&$v) { return [$v]; }, $bindValues));
-                
-                // 兼容 PHP 8+ call_user_func_array 參考傳遞
-                $tmp = [];
-                foreach($bindParams as $key => $value) $tmp[$key] = &$bindParams[$key];
-                call_user_func_array([$stmt, 'bind_param'], $tmp);
-                
+                $stmt->bind_param($types, ...$bindValues);
                 $stmt->execute();
             }
             $stmt->close();
@@ -113,18 +102,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['csv_file']) && isset
     }
 }
 
-// 輔助函式：去除結尾逗號
-function r2l_trim($str) {
-    return rtrim(trim($str), ',');
-}
-
 // AJAX 搜尋要求處理
 if (isset($_GET['ajax_search']) && $_GET['ajax_search'] == '1') {
     $table = isset($_GET['table']) ? $_GET['table'] : 'taichung_corporation';
     $field = isset($_GET['field']) ? $_GET['field'] : 'corp_name';
     $keyword = isset($_GET['keyword']) ? $_GET['keyword'] : '';
 
-    // 安全檢查：過濾表名與欄位名
     $allowedTables = ['taichung_corporation', 'gender_statistics'];
     if (!in_array($table, $allowedTables)) exit(json_encode([]));
 
@@ -155,19 +138,16 @@ $page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
 $limit = 100;
 $offset = ($page - 1) * $limit;
 
-// 取得搜尋篩選參數
 $searchField = isset($_GET['search_field']) ? $_GET['search_field'] : '';
 $searchValue = isset($_GET['search_value']) ? $_GET['search_value'] : '';
 
-// 檢查資料表是否存在
 $tableExists = $conn->query("SHOW TABLES LIKE '$currentTable'")->num_rows > 0;
 
 $totalRows = 0;
 $dataRows = [];
-$columnsMeta = [];
+$columnsMap = [];
 
 if ($tableExists) {
-    // 取得欄位中英文對照
     if ($currentTable === 'taichung_corporation') {
         $columnsMap = [
             'id_no'        => '編號',
@@ -188,7 +168,6 @@ if ($tableExists) {
         ];
     }
 
-    // 建立查詢條件
     $whereSQL = "WHERE 1=1";
     $params = [];
     $types = "";
@@ -199,27 +178,19 @@ if ($tableExists) {
         $types .= "s";
     }
 
-    // 計算總筆數
     $countSql = "SELECT COUNT(*) as cnt FROM `$currentTable` $whereSQL";
     $stmt = $conn->prepare($countSql);
     if (!empty($params)) {
-        $tmp = [];
-        $bindParams = array_merge([$types], ...array_map(function(&$v) { return [$v]; }, $params));
-        foreach($bindParams as $key => $value) $tmp[$key] = &$bindParams[$key];
-        call_user_func_array([$stmt, 'bind_param'], $tmp);
+        $stmt->bind_param($types, ...$params);
     }
     $stmt->execute();
     $totalRows = $stmt->get_result()->fetch_assoc()['cnt'];
     $stmt->close();
 
-    // 查詢分頁資料
     $dataSql = "SELECT * FROM `$currentTable` $whereSQL LIMIT $offset, $limit";
     $stmt = $conn->prepare($dataSql);
     if (!empty($params)) {
-        $tmp = [];
-        $bindParams = array_merge([$types], ...array_map(function(&$v) { return [$v]; }, $params));
-        foreach($bindParams as $key => $value) $tmp[$key] = &$bindParams[$key];
-        call_user_func_array([$stmt, 'bind_param'], $tmp);
+        $stmt->bind_param($types, ...$params);
     }
     $stmt->execute();
     $result = $stmt->get_result();
@@ -297,17 +268,14 @@ $totalPages = $totalRows > 0 ? ceil($totalRows / $limit) : 1;
         </div>
         <div class="card-body">
             <?php if ($tableExists && !empty($columnsMap)): ?>
-                <!-- 搜尋表單 (除了編號外皆可搜尋) -->
+                <!-- 搜尋表單 -->
                 <form method="GET" action="" class="row g-3 mb-4 position-relative">
                     <input type="hidden" name="table" value="<?php echo $currentTable; ?>">
                     <div class="col-md-4">
                         <label for="search_field" class="form-label">選擇搜尋欄位：</label>
                         <select name="search_field" id="search_field" class="form-select">
                             <option value="">-- 請選擇欄位 --</option>
-                            <?php 
-                            $firstKey = true;
-                            foreach ($columnsMap as $eng => $chi): 
-                                // 排除編號欄位 (假設編號為 auto_id 或 id_no)
+                            <?php foreach ($columnsMap as $eng => $chi): 
                                 if ($eng === 'id_no' || $eng === 'auto_id') continue;
                             ?>
                                 <option value="<?php echo $eng; ?>" <?php echo $searchField === $eng ? 'selected' : ''; ?>>
@@ -424,7 +392,6 @@ document.addEventListener('DOMContentLoaded', function() {
         }, 300);
     });
 
-    // 點擊頁面其他地方關閉下拉建議選單
     document.addEventListener('click', function(e) {
         if (!searchValue.contains(e.target) && !suggestionsBox.contains(e.target)) {
             suggestionsBox.style.display = 'none';
